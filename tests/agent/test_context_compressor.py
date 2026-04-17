@@ -241,6 +241,38 @@ class TestSummaryFailureCooldown:
         assert second is None
         assert mock_call.call_count == 1
 
+    def test_unsupported_aux_model_falls_back_to_main_model(self):
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.content = "fallback summary"
+
+        with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+            c = ContextCompressor(
+                model="gpt-5.4",
+                provider="openai-codex",
+                base_url="https://chatgpt.com/backend-api/codex",
+                api_key="codex-token",
+                api_mode="codex_responses",
+                quiet_mode=True,
+                summary_model_override="google/gemini-3-flash-preview",
+            )
+
+        messages = [
+            {"role": "user", "content": "do something"},
+            {"role": "assistant", "content": "ok"},
+        ]
+
+        unsupported = Exception(
+            "The 'google/gemini-3-flash-preview' model is not supported when using Codex with a ChatGPT account."
+        )
+
+        with patch("agent.context_compressor.call_llm", side_effect=[unsupported, mock_response]) as mock_call:
+            summary = c._generate_summary(messages)
+
+        assert summary == f"{SUMMARY_PREFIX}\nfallback summary"
+        assert mock_call.call_count == 2
+        assert c.summary_model == ""
+
 
 class TestSummaryPrefixNormalization:
     def test_legacy_prefix_is_replaced(self):
