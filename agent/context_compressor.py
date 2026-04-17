@@ -780,8 +780,14 @@ The user has requested that this compaction PRIORITISE preserving all informatio
                 or "does not exist" in _err_str
                 or "no available channel" in _err_str
             )
+            _is_model_unsupported = (
+                (_status == 400 and "not supported" in _err_str)
+                or "unsupported_api_for_model" in _err_str
+                or "model is not supported" in _err_str
+                or "not supported when using codex" in _err_str
+            )
             if (
-                _is_model_not_found
+                (_is_model_not_found or _is_model_unsupported)
                 and self.summary_model
                 and self.summary_model != self.model
                 and not getattr(self, "_summary_model_fallen_back", False)
@@ -794,7 +800,7 @@ The user has requested that this compaction PRIORITISE preserving all informatio
                 )
                 self.summary_model = ""  # empty = use main model
                 self._summary_failure_cooldown_until = 0.0  # no cooldown
-                return self._generate_summary(messages, summary_budget)  # retry immediately
+                return self._generate_summary(turns_to_summarize, focus_topic=focus_topic)  # retry immediately
 
             # Transient errors (timeout, rate limit, network) — shorter cooldown
             _transient_cooldown = 60
