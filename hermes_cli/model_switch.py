@@ -21,9 +21,11 @@ OpenRouter variant suffixes (``:free``, ``:extended``, ``:fast``).
 from __future__ import annotations
 
 import logging
+import ipaddress
 import re
 from dataclasses import dataclass
 from typing import List, NamedTuple, Optional
+from urllib.parse import urlparse
 
 from hermes_cli.providers import (
     custom_provider_slug,
@@ -44,6 +46,20 @@ from agent.models_dev import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _is_loopback_api_url(url: str) -> bool:
+    """Return True for localhost / loopback custom model endpoints."""
+    try:
+        host = (urlparse(url).hostname or "").strip().lower()
+    except Exception:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -1693,11 +1709,16 @@ def list_authenticated_providers(
             # auth.  The CLI's _model_flow_named_custom always probes, so
             # the Telegram/Discord picker should do the same for parity.
             # Live-discovery policy:
-            # - With an api_key, the user has explicitly opted into the
-            #   endpoint and live /models is the source of truth — replace
-            #   the (possibly partial) ``models:`` subset configured for
-            #   context-length overrides with the full live catalog.
-            #   This is the Bifrost / aggregator-gateway case.
+            # - With an api_key on a non-loopback endpoint, the user has
+            #   explicitly opted into the endpoint and live /models is the
+            #   source of truth — replace the (possibly partial) ``models:``
+            #   subset configured for context-length overrides with the full
+            #   live catalog. This is the Bifrost / aggregator-gateway case.
+            # - With an api_key on localhost/loopback AND explicit models,
+            #   preserve the configured list. Local Ollama / llama.cpp hosts
+            #   are often shared across experiments, and a live probe can
+            #   return unrelated embedding/helper models that would shadow the
+            #   user's intentional configured chat models.
             # - Without an api_key but with an explicit ``models:`` list
             #   (or top-level ``model:``), the user is narrowing a public
             #   endpoint to a specific subset (e.g. ollama.com /v1/models
@@ -1706,7 +1727,11 @@ def list_authenticated_providers(
             # - Without an api_key AND no explicit models, fall through to
             #   live discovery so bare-endpoint custom providers (local
             #   llama.cpp / Ollama servers) still appear populated.
-            should_probe = bool(api_url) and (bool(api_key) or not grp["models"])
+            has_configured_models = bool(grp["models"])
+            should_probe = bool(api_url) and (
+                not has_configured_models
+                or (bool(api_key) and not _is_loopback_api_url(api_url))
+            )
             if should_probe:
                 try:
                     from hermes_cli.models import fetch_api_models

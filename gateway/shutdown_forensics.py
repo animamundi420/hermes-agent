@@ -203,9 +203,9 @@ def spawn_async_diagnostic(
     """Fire-and-forget ``ps``-style snapshot written to ``log_path``.
 
     Runs as a detached subprocess so it can't block the asyncio event loop
-    or compete with platform teardown.  The subprocess uses its own
-    ``timeout`` so a wedged ``ps`` still self-cleans within
-    ``timeout_seconds``.
+    or compete with platform teardown.  A tiny Python helper enforces
+    ``timeout_seconds`` with the stdlib so the path works on macOS, Linux,
+    and other POSIX systems that do not ship GNU ``timeout``.
 
     Returns the subprocess PID on success, ``None`` on failure.  Never
     raises.
@@ -254,8 +254,19 @@ def spawn_async_diagnostic(
         # would also reap us anyway, but defense in depth).  Without
         # start_new_session, a SIGKILL on our cgroup takes the diag down
         # before it can flush.
+        helper = (
+            "import subprocess, sys\n"
+            "timeout = float(sys.argv[1])\n"
+            "script = sys.argv[2]\n"
+            "try:\n"
+            "    subprocess.run(['bash', '-c', script], timeout=timeout, check=False)\n"
+            "except subprocess.TimeoutExpired:\n"
+            "    print('=== shutdown diagnostic timed out ===', flush=True)\n"
+            "except Exception as exc:\n"
+            "    print(f'=== shutdown diagnostic failed: {exc} ===', flush=True)\n"
+        )
         proc = subprocess.Popen(
-            ["timeout", f"{timeout_seconds:.0f}", "bash", "-c", script],
+            [sys.executable, "-c", helper, f"{timeout_seconds:.3f}", script],
             stdout=fd,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,

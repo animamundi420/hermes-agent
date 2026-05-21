@@ -31,7 +31,22 @@ class TestBrowserSecretExfil:
     def test_allows_normal_url(self):
         """Normal URLs pass the secret check (may fail for other reasons)."""
         from tools.browser_tool import browser_navigate
-        result = browser_navigate("https://github.com/NousResearch/hermes-agent")
+
+        def fake_browser_command(task_id, command, args=None, timeout=None):
+            if command == "open":
+                return {
+                    "success": True,
+                    "data": {
+                        "url": "https://github.com/NousResearch/hermes-agent",
+                        "title": "NousResearch/hermes-agent",
+                    },
+                }
+            if command == "snapshot":
+                return {"success": True, "data": {"snapshot": "Repository page", "refs": {}}}
+            raise AssertionError(f"unexpected browser command: {command}")
+
+        with patch("tools.browser_tool._run_browser_command", fake_browser_command):
+            result = browser_navigate("https://github.com/NousResearch/hermes-agent")
         parsed = json.loads(result)
         # Should NOT be blocked by secret detection
         assert "API key or token" not in parsed.get("error", "")

@@ -428,6 +428,37 @@ def test_list_authenticated_providers_total_models_reflects_grouped_count(monkey
     assert sorted(group["models"]) == sorted(f"model-{i}" for i in range(6))
 
 
+def test_local_custom_provider_preserves_explicit_models_even_with_api_key(monkeypatch):
+    """Loopback endpoints with explicit models should not be replaced by a
+    live Ollama catalog from whatever happens to be running on the dev box."""
+    monkeypatch.setattr("agent.models_dev.fetch_models_dev", lambda: {})
+    monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
+
+    calls = []
+
+    def fake_fetch_api_models(api_key, base_url):
+        calls.append((api_key, base_url))
+        return ["nomic-embed-text:latest"]
+
+    monkeypatch.setattr("hermes_cli.models.fetch_api_models", fake_fetch_api_models)
+
+    providers = list_authenticated_providers(
+        user_providers={},
+        custom_providers=[
+            {"name": "Ollama — GLM 5.1", "base_url": "http://localhost:11434/v1",
+             "api_key": "ollama", "model": "glm-5.1"},
+            {"name": "Ollama — Qwen3", "base_url": "http://localhost:11434/v1",
+             "api_key": "ollama", "model": "qwen3"},
+        ],
+        max_models=50,
+    )
+
+    group = next(p for p in providers if p.get("is_user_defined"))
+    assert calls == []
+    assert group["models"] == ["glm-5.1", "qwen3"]
+    assert group["total_models"] == 2
+
+
 def test_lmstudio_picker_probes_active_config_base_url(monkeypatch):
     """When `provider: lmstudio` is saved with a remote base_url and no
     LM_BASE_URL env var, the picker must probe the saved base_url — not

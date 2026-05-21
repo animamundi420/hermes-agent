@@ -1749,7 +1749,15 @@ class TestDelegateHeartbeat(unittest.TestCase):
 
         parent = _make_mock_parent()
         touch_calls = []
-        parent._touch_activity = lambda desc: touch_calls.append(desc)
+        idle_limit = 2
+        heartbeat_exceeded_idle_limit = threading.Event()
+
+        def touch(desc):
+            touch_calls.append(desc)
+            if len(touch_calls) > idle_limit + 1:
+                heartbeat_exceeded_idle_limit.set()
+
+        parent._touch_activity = touch
 
         child = MagicMock()
         # Child is stuck inside a single terminal call for the whole run.
@@ -1762,20 +1770,21 @@ class TestDelegateHeartbeat(unittest.TestCase):
         }
 
         def slow_run(**kwargs):
-            # Long enough to exceed the OLD idle threshold (5 cycles) at
-            # the patched interval, but shorter than the new in-tool
-            # threshold.
-            time.sleep(0.4)
+            # Wait until the heartbeat has demonstrably run past the patched
+            # idle limit. This proves the current_tool branch is being used
+            # without depending on sub-second thread scheduling precision.
+            heartbeat_exceeded_idle_limit.wait(timeout=2.0)
             return {"final_response": "done", "completed": True, "api_calls": 1}
 
         child.run_conversation.side_effect = slow_run
 
-        # Patch both the interval AND the idle ceiling so the test proves
-        # the in-tool branch takes effect: with a 0.05s interval and the
-        # default _HEARTBEAT_STALE_CYCLES_IDLE=5, the old behavior would
-        # trip after 0.25s and stop firing. We should see heartbeats
-        # continuing through the full 0.4s run.
-        with patch("tools.delegate_tool._HEARTBEAT_INTERVAL", 0.05):
+        # Patch both the interval AND the stale ceilings so the test proves
+        # the in-tool branch takes effect. If the code accidentally applies
+        # the idle limit while current_tool is set, the heartbeat stops after
+        # a couple cycles and the event never fires.
+        with patch("tools.delegate_tool._HEARTBEAT_INTERVAL", 0.01), \
+             patch("tools.delegate_tool._HEARTBEAT_STALE_CYCLES_IDLE", idle_limit), \
+             patch("tools.delegate_tool._HEARTBEAT_STALE_CYCLES_IN_TOOL", 50):
             _run_single_child(
                 task_index=0,
                 goal="Test long-running tool",
@@ -1783,13 +1792,10 @@ class TestDelegateHeartbeat(unittest.TestCase):
                 parent_agent=parent,
             )
 
-        # With the old idle threshold (5 cycles = 0.25s), touch_calls
-        # would cap at ~5. With the in-tool threshold (20 cycles = 1.0s),
-        # we should see substantially more heartbeats over 0.4s.
-        self.assertGreater(
-            len(touch_calls), 6,
+        self.assertTrue(
+            heartbeat_exceeded_idle_limit.is_set(),
             f"Heartbeat stopped too early while child was inside a tool; "
-            f"got {len(touch_calls)} touches over 0.4s at 0.05s interval",
+            f"got {len(touch_calls)} touches with idle_limit={idle_limit}",
         )
 
 
